@@ -47,6 +47,8 @@ public final class PermissionManager {
     ]
     public nonisolated static let menuBarPlistRelativePath = "Library/Group Containers/com.apple.MenuBar/Library/Preferences/com.apple.MenuBar.plist"
 
+    private var hasPromptedScreenRecording = false
+
     public init() {}
 
     public func currentStatus(bookmarkData: Data?) -> PermissionStatus {
@@ -64,13 +66,18 @@ public final class PermissionManager {
     }
 
     public func requestAccessibilityPermission() {
+        // 仅触发系统原生授权提示框，由用户在弹窗中点击「打开系统设置」，避免同时弹出两个窗口叠在一起
         _ = isAccessibilityTrusted(prompt: true)
-        openSystemSettings(anchor: "Privacy_Accessibility")
     }
 
     public func requestScreenRecordingPermission() {
-        _ = CGRequestScreenCaptureAccess()
-        openSystemSettings(anchor: "Privacy_ScreenCapture")
+        if !hasPromptedScreenRecording {
+            hasPromptedScreenRecording = true
+            _ = CGRequestScreenCaptureAccess()
+        } else {
+            // macOS 仅首次展示屏幕录制原生弹窗；若用户再次点击仍未授权，再直接跳转系统设置页
+            openSystemSettings(anchor: "Privacy_ScreenCapture")
+        }
     }
 
     public func openMenuBarSystemSettings() {
