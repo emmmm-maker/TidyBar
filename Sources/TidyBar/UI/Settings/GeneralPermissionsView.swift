@@ -53,6 +53,24 @@ struct GeneralPermissionsView: View {
                         appState.settings = s
                     }
                 ))
+
+                Toggle("在布局中包含可选系统模块（Wi-Fi、电池、时间机器等）", isOn: Binding(
+                    get: { appState.settings.includeOptionalSystemItems },
+                    set: { enabled in
+                        var s = appState.settings
+                        s.includeOptionalSystemItems = enabled
+                        appState.settings = s
+                    }
+                ))
+
+                Toggle("自动将 TidyBar 主图标置右（避免折叠进系统原生箭头）", isOn: Binding(
+                    get: { appState.settings.keepControlIconPinnedRight },
+                    set: { enabled in
+                        var s = appState.settings
+                        s.keepControlIconPinnedRight = enabled
+                        appState.settings = s
+                    }
+                ))
             }
 
             Section("隐藏引擎") {

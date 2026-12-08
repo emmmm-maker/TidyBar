@@ -199,12 +199,16 @@ public struct TriggerRule: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-/// 应用全局设置。
+/// 应用全局设置（支持向后兼容旧版 workspace.json 解码）。
 public struct AppSettings: Codable, Equatable, Sendable {
     public var launchAtLogin: Bool = false
     public var autoHideEnabled: Bool = true
     public var autoHideDelay: Double = 6.0
     public var clickEmptyMenuBarToToggle: Bool = false
+    /// 默认仅管理第三方应用图标；开启后额外包含可选系统模块（Wi-Fi、电池、时间机器等），系统核心固定项始终排除。
+    public var includeOptionalSystemItems: Bool = false
+    /// 已授权 com.apple.MenuBar.plist 时，自动将 TidyBar 主图标权重置右，防止被 macOS 27 原生箭头折叠。
+    public var keepControlIconPinnedRight: Bool = true
     public var hideBackendMode: HidingBackendMode = .automatic
     public var appearance: AppearanceSettings = AppearanceSettings()
     public var toggleBarHotkey: HotkeyBinding = .defaultToggleBar
@@ -215,6 +219,39 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var menuBarPlistBookmark: Data?
 
     public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case launchAtLogin
+        case autoHideEnabled
+        case autoHideDelay
+        case clickEmptyMenuBarToToggle
+        case includeOptionalSystemItems
+        case keepControlIconPinnedRight
+        case hideBackendMode
+        case appearance
+        case toggleBarHotkey
+        case quickSearchHotkey
+        case showAllHotkey
+        case hasCompletedOnboarding
+        case menuBarPlistBookmark
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
+        autoHideEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoHideEnabled) ?? true
+        autoHideDelay = try c.decodeIfPresent(Double.self, forKey: .autoHideDelay) ?? 6.0
+        clickEmptyMenuBarToToggle = try c.decodeIfPresent(Bool.self, forKey: .clickEmptyMenuBarToToggle) ?? false
+        includeOptionalSystemItems = try c.decodeIfPresent(Bool.self, forKey: .includeOptionalSystemItems) ?? false
+        keepControlIconPinnedRight = try c.decodeIfPresent(Bool.self, forKey: .keepControlIconPinnedRight) ?? true
+        hideBackendMode = try c.decodeIfPresent(HidingBackendMode.self, forKey: .hideBackendMode) ?? .automatic
+        appearance = try c.decodeIfPresent(AppearanceSettings.self, forKey: .appearance) ?? AppearanceSettings()
+        toggleBarHotkey = try c.decodeIfPresent(HotkeyBinding.self, forKey: .toggleBarHotkey) ?? .defaultToggleBar
+        quickSearchHotkey = try c.decodeIfPresent(HotkeyBinding.self, forKey: .quickSearchHotkey) ?? .defaultQuickSearch
+        showAllHotkey = try c.decodeIfPresent(HotkeyBinding.self, forKey: .showAllHotkey) ?? .defaultShowAll
+        hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? false
+        menuBarPlistBookmark = try c.decodeIfPresent(Data.self, forKey: .menuBarPlistBookmark)
+    }
 }
 
 /// 完整持久化容器（支持预设导入/导出）。

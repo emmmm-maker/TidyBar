@@ -14,7 +14,7 @@ final class StatusBarController: NSObject {
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
 
-        statusItem.autosaveName = "TidyBar.MainControl"
+        statusItem.autosaveName = VisibilityEngine.mainControlAutosaveName
         configureButton()
         updateIcon()
         updateEmptyBarClickMonitor()

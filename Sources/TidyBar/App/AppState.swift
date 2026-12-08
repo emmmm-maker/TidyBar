@@ -126,8 +126,13 @@ final class AppState {
                 scheduleAutoHideIfNeeded()
             }
 
-            if previous.hideBackendMode != newValue.hideBackendMode {
+            if previous.hideBackendMode != newValue.hideBackendMode
+                || previous.keepControlIconPinnedRight != newValue.keepControlIconPinnedRight {
                 syncVisibility()
+            }
+
+            if previous.includeOptionalSystemItems != newValue.includeOptionalSystemItems {
+                refreshMenuBarItems(captureSnapshots: isSettingsWindowVisible || isFloatingBarVisible)
             }
 
             // 先处理关闭悬浮栏，再按需刷新外观，避免正在收起的面板被无意义重建
@@ -284,10 +289,11 @@ final class AppState {
         }
 
         let plistPositions = plistBridge.readPositions(bookmarkData: workspace.settings.menuBarPlistBookmark)
+        let includeSystem = workspace.settings.includeOptionalSystemItems
         activeScanTask?.cancel()
         activeScanTask = Task { [weak self] in
             guard let self else { return }
-            let result = await self.scanner.scanAsync(plistPositions: plistPositions, includeSystemItems: true)
+            let result = await self.scanner.scanAsync(plistPositions: plistPositions, includeSystemItems: includeSystem)
             guard !Task.isCancelled, currentGen == self.scanGeneration else { return }
 
             self.discoveredItems = result.items
@@ -547,6 +553,7 @@ final class AppState {
             mode: workspace.settings.hideBackendMode,
             isRevealed: isHiddenRevealed,
             includeAlwaysHidden: isShowingAll,
+            keepControlIconPinnedRight: workspace.settings.keepControlIconPinnedRight,
             hiddenItems: items(in: .hidden),
             alwaysHiddenItems: items(in: .alwaysHidden),
             shownItems: items(in: .shown),

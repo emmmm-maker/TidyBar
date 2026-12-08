@@ -51,9 +51,44 @@ public enum MenuBarItemClassifier {
         "com.apple.controlcenter",
         "com.apple.systemuiserver",
         "com.apple.TextInputMenuAgent",
+        "com.apple.campo",
         "com.apple.Spotlight",
         "com.apple.Siri"
     ]
+
+    /// macOS 27 系统锁定核心项（时钟、控制中心、聚焦搜索、Siri、音视频隐私指示），
+    /// 第三方工具无法隐藏它们，因此无论是否开启“包含可选系统模块”都永久排除。
+    public static let lockedSystemModuleKeys: Set<String> = [
+        "module:Clock",
+        "module:BentoBox-0",
+        "module:Spotlight",
+        "module:Siri",
+        "module:AudioVideoModule"
+    ]
+
+    public static func isLockedSystemItem(
+        bundleIdentifier: String,
+        axIdentifier: String?,
+        plistKey: String?,
+        axTitle: String? = nil,
+        axDescription: String? = nil
+    ) -> Bool {
+        if bundleIdentifier == "com.apple.campo"
+            || bundleIdentifier == "com.apple.Spotlight"
+            || bundleIdentifier == "com.apple.Siri" {
+            return true
+        }
+        if let moduleKey = canonicalSystemModuleKey(
+            bundleIdentifier: bundleIdentifier,
+            axIdentifier: axIdentifier,
+            plistKey: plistKey,
+            axTitle: axTitle,
+            axDescription: axDescription
+        ) {
+            return lockedSystemModuleKeys.contains(moduleKey)
+        }
+        return false
+    }
 
     private static let ignoredAXIdentifiers: Set<String> = [
         "menu-bar-overflow-indicator",
@@ -421,6 +456,15 @@ public final class AXMenuBarScanner: Sendable {
                 axDiscoveredBundles.insert(bundleID)
 
                 for (rawItem, element) in scanned {
+                    if MenuBarItemClassifier.isLockedSystemItem(
+                        bundleIdentifier: rawItem.bundleIdentifier,
+                        axIdentifier: rawItem.axIdentifier,
+                        plistKey: rawItem.menuBarPlistKey,
+                        axTitle: rawItem.axTitle,
+                        axDescription: rawItem.axDescription
+                    ) {
+                        continue
+                    }
                     // 同一规范 ID（如两个宿主都暴露了同一个系统模块）直接去重，不生成 #2
                     guard usedIDs.insert(rawItem.id).inserted else { continue }
                     if let key = rawItem.menuBarPlistKey {
@@ -455,6 +499,13 @@ public final class AXMenuBarScanner: Sendable {
                 guard !matchedPlistKeys.contains(plistKey) else { continue }
                 guard let parsed = MenuBarPlistBridge.parseKey(plistKey) else { continue }
                 guard parsed.bundleIdentifier != selfBundleID else { continue }
+                if MenuBarItemClassifier.isLockedSystemItem(
+                    bundleIdentifier: parsed.bundleIdentifier,
+                    axIdentifier: parsed.itemName,
+                    plistKey: plistKey
+                ) {
+                    continue
+                }
                 if parsed.isSystemModule && !includeSystemItems { continue }
                 if !parsed.isSystemModule && axDiscoveredBundles.contains(parsed.bundleIdentifier) { continue }
                 if !parsed.isSystemModule && runningByBundle[parsed.bundleIdentifier] == nil { continue }

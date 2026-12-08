@@ -261,6 +261,24 @@ struct TidyBarTestRunner {
         )
         expect(wechatWithoutPlist == wechatWithPlist && wechatWithPlist == "app:com.tencent.xinWeChat", "同一第三方应用无论有无 plistKey 都应生成相同稳定 ID")
         expect(MenuBarItemClassifier.looksTransientIdentifier("_NS:135"), "_NS: 内部 nib 标识符应被识别为瞬态标识")
+
+        // 系统核心固定项（时钟、控制中心、聚焦搜索、Siri、campo）应永久排除；可选系统模块（Wi-Fi、电池）不被锁死
+        expect(MenuBarItemClassifier.isLockedSystemItem(bundleIdentifier: "com.apple.MenuBarAgent", axIdentifier: "com.apple.menuextra.clock", plistKey: "module:Clock"), "时钟应被判定为系统锁定项")
+        expect(MenuBarItemClassifier.isLockedSystemItem(bundleIdentifier: "com.apple.controlcenter", axIdentifier: "BentoBox-0", plistKey: "module:BentoBox-0"), "控制中心应被判定为系统锁定项")
+        expect(MenuBarItemClassifier.isLockedSystemItem(bundleIdentifier: "com.apple.campo", axIdentifier: nil, plistKey: nil), "campo 应被判定为系统锁定项")
+        expect(!MenuBarItemClassifier.isLockedSystemItem(bundleIdentifier: "com.apple.MenuBarAgent", axIdentifier: "com.apple.menuextra.wifi", plistKey: "module:WiFi"), "Wi-Fi 属于可选系统模块，不应视为锁定项")
+
+        // TidyBar 主图标自动置右偏移量应紧贴核心系统区左侧
+        let samplePositions: [String: Double] = [
+            "module:Clock": 0,
+            "module:BentoBox-0": 125,
+            "status:com.apple.campo::Item-0": 151,
+            "module:Battery": 183,
+            "module:WiFi": 209,
+            "status:com.tencent.xinWeChat::Item-0": 418
+        ]
+        expect(VisibilityEngine.computeRightPinnedControlOffset(from: samplePositions) == 221.0, "主图标应排在 Wi-Fi(209) 紧邻左侧(221)")
+        expect(VisibilityEngine.computeRightPinnedControlOffset(from: [:]) == 222.0, "空表时主图标默认置右偏移应为 222")
     }
 
     static func runProfileStoreTests() {
