@@ -1,0 +1,386 @@
+import AppKit
+import SwiftUI
+import TidyBarCore
+
+/// 悬浮栏毛玻璃面板控制器（Bartender Bar 体验）：防动画竞态、多屏定位、超宽横向滚动、点击内外均可靠收起。
+@MainActor
+final class FloatingBarPanelController {
+    private let appState: AppState
+    private let statusBarFrameProvider: () -> CGRect?
+    private let statusBarWindowProvider: () -> NSWindow?
+    private var panel: NSPanel?
+    private var globalClickMonitor: Any?
+    private var localClickMonitor: Any?
+    private var visibilityToken: Int = 0
+
+    init(
+        appState: AppState,
+        statusBarFrameProvider: @escaping () -> CGRect?,
+        statusBarWindowProvider: @escaping () -> NSWindow?
+    ) {
+        self.appState = appState
+        self.statusBarFrameProvider = statusBarFrameProvider
+        self.statusBarWindowProvider = statusBarWindowProvider
+    }
+
+    func show() {
+        visibilityToken &+= 1
+        let hostingView = NSHostingView(
+            rootView: FloatingBarContentView(appState: appState) { [weak self] in
+                self?.relayoutPanelIfVisible()
+            }
+        )
+
+        let screen = targetScreen()
+        let maxPanelWidth = max(260, screen.visibleFrame.width - 32)
+        let fittingSize = hostingView.fittingSize
+        let width = max(220, min(fittingSize.width, maxPanelWidth))
+        let height = max(48, fittingSize.height)
+        let targetFrame = computeFrame(size: CGSize(width: width, height: height), on: screen)
+
+        let panel = ensurePanel()
+        panel.contentView = hostingView
+        panel.hasShadow = appState.settings.appearance.showShadow
+        panel.setFrame(targetFrame, display: true)
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduceMotion {
+            panel.alphaValue = 1
+            panel.orderFrontRegardless()
+        } else {
+            var startFrame = targetFrame
+            startFrame.origin.y += 6
+            panel.setFrame(startFrame, display: false)
+            panel.alphaValue = 0
+            panel.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().alphaValue = 1
+                panel.animator().setFrame(targetFrame, display: true)
+            }
+        }
+
+        installDismissMonitors()
+    }
+
+    func hide() {
+        visibilityToken &+= 1
+        let expectedToken = visibilityToken
+        removeDismissMonitors()
+        guard let panel, panel.isVisible else { return }
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduceMotion {
+            panel.orderOut(nil)
+            return
+        }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.12
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            panel.animator().alphaValue = 0
+        } completionHandler: { [weak self, weak panel] in
+            Task { @MainActor in
+                // 仅当隐藏期间没有被再次 show() 覆盖时才执行 orderOut，避免快速开关动画竞态
+                guard let self, self.visibilityToken == expectedToken, !self.appState.isFloatingBarVisible else {
+                    return
+                }
+                panel?.orderOut(nil)
+            }
+        }
+    }
+
+    private func relayoutPanelIfVisible() {
+        guard let panel, panel.isVisible, let contentView = panel.contentView else { return }
+        let screen = targetScreen()
+        let maxPanelWidth = max(260, screen.visibleFrame.width - 32)
+        let fittingSize = contentView.fittingSize
+        let width = max(220, min(fittingSize.width, maxPanelWidth))
+        let height = max(48, fittingSize.height)
+        let newFrame = computeFrame(size: CGSize(width: width, height: height), on: screen)
+        panel.setFrame(newFrame, display: true)
+    }
+
+    private func ensurePanel() -> NSPanel {
+        if let panel { return panel }
+        let panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 52),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        panel.hidesOnDeactivate = false
+        panel.isMovableByWindowBackground = false
+        self.panel = panel
+        return panel
+    }
+
+    private func targetScreen() -> NSScreen {
+        switch appState.settings.appearance.anchor {
+        case .belowStatusItem:
+            if let buttonFrame = statusBarFrameProvider(),
+               let matched = NSScreen.screens.first(where: { $0.frame.contains(CGPoint(x: buttonFrame.midX, y: buttonFrame.midY)) }) {
+                return matched
+            }
+        case .atMouseLocation, .centeredUnderMenuBar:
+            let mouse = NSEvent.mouseLocation
+            if let matched = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) {
+                return matched
+            }
+        }
+        return NSScreen.main ?? NSScreen.screens.first!
+    }
+
+    private func computeFrame(size: CGSize, on screen: NSScreen) -> CGRect {
+        let visibleFrame = screen.visibleFrame
+        let originY = visibleFrame.maxY - size.height - 6
+
+        let desiredMidX: CGFloat
+        switch appState.settings.appearance.anchor {
+        case .belowStatusItem:
+            desiredMidX = statusBarFrameProvider()?.midX ?? visibleFrame.midX
+        case .atMouseLocation:
+            desiredMidX = NSEvent.mouseLocation.x
+        case .centeredUnderMenuBar:
+            desiredMidX = visibleFrame.midX
+        }
+
+        let minX = visibleFrame.minX + 12
+        let maxX = visibleFrame.maxX - size.width - 12
+        let clampedX = max(minX, min(desiredMidX - size.width / 2, maxX))
+        return CGRect(x: clampedX, y: originY, width: size.width, height: size.height)
+    }
+
+    private func installDismissMonitors() {
+        removeDismissMonitors()
+
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let panel = self.panel, panel.isVisible else { return }
+                let mouse = NSEvent.mouseLocation
+                if panel.frame.contains(mouse) { return }
+                if let buttonFrame = self.statusBarFrameProvider(), buttonFrame.contains(mouse) { return }
+                self.appState.hideFloatingBar()
+            }
+        }
+
+        // 同时监听点击本应用内其他窗口（例如设置窗口），但放行悬浮栏自身与主状态图标
+        localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self, let panel = self.panel, panel.isVisible else { return event }
+            if event.window === panel || event.window === self.statusBarWindowProvider() {
+                return event
+            }
+            // 右键上下文菜单窗口级别较高，避免点击菜单项前误关闭悬浮栏
+            if let win = event.window, win.level.rawValue >= NSWindow.Level.popUpMenu.rawValue {
+                return event
+            }
+            self.appState.hideFloatingBar()
+            return event
+        }
+    }
+
+    private func removeDismissMonitors() {
+        if let globalClickMonitor {
+            NSEvent.removeMonitor(globalClickMonitor)
+            self.globalClickMonitor = nil
+        }
+        if let localClickMonitor {
+            NSEvent.removeMonitor(localClickMonitor)
+            self.localClickMonitor = nil
+        }
+    }
+}
+
+private struct FloatingBarContentView: View {
+    let appState: AppState
+    let onContentSizeChanged: () -> Void
+    @State private var hoveredID: String?
+
+    var body: some View {
+        let appearance = appState.settings.appearance
+        let items = appState.floatingBarItems
+
+        HStack(spacing: CGFloat(appearance.itemSpacing)) {
+            if !appState.permissions.accessibilityGranted {
+                emptyActionView(
+                    symbol: "lock.shield",
+                    title: "需要辅助功能权限",
+                    actionTitle: "前往授权"
+                ) {
+                    appState.hideFloatingBar()
+                    appState.permissionManager.requestAccessibilityPermission()
+                }
+            } else if items.isEmpty {
+                emptyActionView(
+                    symbol: "tray",
+                    title: "隐藏分区暂无项目",
+                    actionTitle: "整理菜单栏"
+                ) {
+                    appState.hideFloatingBar()
+                    appState.onOpenSettings?()
+                }
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: CGFloat(appearance.itemSpacing)) {
+                        ForEach(items) { item in
+                            FloatingBarItemButton(
+                                item: item,
+                                image: appState.image(for: item),
+                                iconSize: appearance.iconSize,
+                                showLabel: appearance.showItemLabels,
+                                isHovered: hoveredID == item.id,
+                                onHoverChange: { hovering in
+                                    hoveredID = hovering ? item.id : (hoveredID == item.id ? nil : hoveredID)
+                                },
+                                onClick: {
+                                    appState.activateItem(item, rightClick: false)
+                                },
+                                onMoveToShown: {
+                                    appState.moveItem(item.id, to: .shown)
+                                },
+                                onMoveToAlwaysHidden: {
+                                    appState.moveItem(item.id, to: .alwaysHidden)
+                                }
+                            )
+                        }
+                    }
+                }
+                .fixedSize(horizontal: items.count <= 14, vertical: true)
+
+                Divider()
+                    .frame(height: 20)
+                    .padding(.horizontal, 2)
+
+                Button {
+                    appState.hideFloatingBar()
+                    appState.toggleQuickSearch()
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .help("快速搜索")
+                .accessibilityLabel("快速搜索菜单栏项目")
+
+                Button {
+                    appState.hideFloatingBar()
+                    appState.onOpenSettings?()
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .help("打开设置")
+                .accessibilityLabel("打开 TidyBar 设置")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            VisualEffectBackground(material: .hudWindow, blendingMode: .behindWindow)
+                .clipShape(RoundedRectangle(cornerRadius: appearance.cornerRadius, style: .continuous))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: appearance.cornerRadius, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+        )
+        .onChange(of: items.map(\.id)) { _, _ in
+            DispatchQueue.main.async {
+                onContentSizeChanged()
+            }
+        }
+        .onHover { hovering in
+            if hovering {
+                appState.pauseAutoHideTimer()
+            } else {
+                appState.resetAutoHideTimer()
+            }
+        }
+    }
+
+    private func emptyActionView(
+        symbol: String,
+        title: String,
+        actionTitle: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol)
+                .foregroundStyle(.secondary)
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+            Button(actionTitle, action: action)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 4)
+    }
+}
+
+private struct FloatingBarItemButton: View {
+    let item: MenuBarItem
+    let image: NSImage
+    let iconSize: Double
+    let showLabel: Bool
+    let isHovered: Bool
+    let onHoverChange: (Bool) -> Void
+    let onClick: () -> Void
+    let onMoveToShown: () -> Void
+    let onMoveToAlwaysHidden: () -> Void
+
+    var body: some View {
+        Button(action: onClick) {
+            HStack(spacing: 5) {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: iconSize, height: iconSize)
+                if showLabel {
+                    Text(item.displayName)
+                        .font(.system(size: 12))
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, showLabel ? 8 : 6)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isHovered ? Color.primary.opacity(0.12) : Color.clear)
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover(perform: onHoverChange)
+        .help(item.displayName)
+        .accessibilityLabel(item.displayName)
+        .contextMenu {
+            Button("移回「显示」分区", action: onMoveToShown)
+            Button("移至「始终隐藏」", action: onMoveToAlwaysHidden)
+        }
+    }
+}
+
+struct VisualEffectBackground: NSViewRepresentable {
+    let material: NSVisualEffectView.Material
+    let blendingMode: NSVisualEffectView.BlendingMode
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.blendingMode = blendingMode
+    }
+}
