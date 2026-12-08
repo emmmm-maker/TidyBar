@@ -28,9 +28,11 @@ struct LayoutEditorView: View {
     }
 
     private var headerToolbar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Text("菜单栏布局")
-                .font(.system(size: 18, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold))
+                .lineLimit(1)
+                .fixedSize()
 
             Picker("预设", selection: Binding(
                 get: { appState.workspace.activeProfileID },
@@ -41,9 +43,9 @@ struct LayoutEditorView: View {
                 }
             }
             .labelsHidden()
-            .frame(width: 130)
+            .frame(width: 118)
 
-            Spacer()
+            Spacer(minLength: 8)
 
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
@@ -52,7 +54,7 @@ struct LayoutEditorView: View {
                 TextField("筛选应用...", text: $searchText)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
-                    .frame(width: 130)
+                    .frame(width: 118)
                 if !searchText.isEmpty {
                     Button {
                         searchText = ""
@@ -80,7 +82,7 @@ struct LayoutEditorView: View {
                 Text("新项目 → 始终隐藏").tag(MenuBarSection.alwaysHidden)
             }
             .labelsHidden()
-            .frame(width: 140)
+            .frame(width: 132)
 
             Button {
                 appState.refreshMenuBarItems()
@@ -158,9 +160,9 @@ struct LayoutEditorView: View {
                     .frame(minHeight: 54)
                 } else {
                     LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 138, maximum: 185), spacing: 8)],
+                        columns: [GridItem(.adaptive(minimum: 188, maximum: 280), spacing: 10)],
                         alignment: .leading,
-                        spacing: 8
+                        spacing: 10
                     ) {
                         ForEach(items) { item in
                             itemChip(item, currentSection: section)
@@ -204,11 +206,12 @@ struct LayoutEditorView: View {
                 .frame(width: 20, height: 20)
 
             Text(item.displayName)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .lineLimit(1)
                 .truncationMode(.tail)
+                .layoutPriority(1)
 
-            Spacer(minLength: 2)
+            Spacer(minLength: 4)
 
             Menu {
                 ForEach(MenuBarSection.allCases) { target in
@@ -226,22 +229,23 @@ struct LayoutEditorView: View {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 20)
+                    .frame(width: 18, height: 18)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
         .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(Color(nsColor: .windowBackgroundColor))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
         )
+        .help("\(item.displayName)\n\(item.bundleIdentifier)")
         .draggable(item.id)
         .contextMenu {
             ForEach(MenuBarSection.allCases) { target in

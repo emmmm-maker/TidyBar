@@ -212,6 +212,55 @@ struct TidyBarTestRunner {
             itemIndex: 1
         )
         expect(uuidID == "app:com.example.app::1", "瞬态 UUID 不应作为稳定 ID")
+
+        // 后台进程 0×0 隐藏主菜单项必须被过滤
+        let hiddenDaemonMenu = AXCandidateDescriptor(
+            bundleIdentifier: "com.apple.notificationcenterui",
+            appName: "通知中心",
+            isAccessoryOrBackgroundApp: true,
+            comesFromExtrasMenuBar: false,
+            menuBarIndex: 0,
+            totalMenuBars: 1,
+            axRole: "AXMenuBarItem",
+            axSubrole: nil,
+            axRoleDescription: "菜单栏项目",
+            axIdentifier: "_NS:435",
+            axTitle: "编辑",
+            axDescription: nil,
+            frame: .zero,
+            screenWidth: 1512
+        )
+        expect(!MenuBarItemClassifier.isStatusMenuItem(hiddenDaemonMenu), "后台进程 0×0 隐藏主菜单项不应被扫描为状态栏图标")
+
+        // AX 与 plist 的系统模块与第三方应用必须产生完全一致的规范 ID，杜绝重复
+        let wifiFromAX = MenuBarItemClassifier.stableID(
+            bundleIdentifier: "com.apple.MenuBarAgent",
+            axIdentifier: "com.apple.menuextra.wifi",
+            plistKey: nil,
+            itemIndex: 0
+        )
+        let wifiFromPlist = MenuBarItemClassifier.stableID(
+            bundleIdentifier: "com.apple.controlcenter",
+            axIdentifier: "WiFi",
+            plistKey: "module:WiFi",
+            itemIndex: 0
+        )
+        expect(wifiFromAX == "module:WiFi" && wifiFromAX == wifiFromPlist, "AX 与 plist 的 Wi-Fi 模块应统一为 module:WiFi")
+
+        let wechatWithoutPlist = MenuBarItemClassifier.stableID(
+            bundleIdentifier: "com.tencent.xinWeChat",
+            axIdentifier: nil,
+            plistKey: nil,
+            itemIndex: 0
+        )
+        let wechatWithPlist = MenuBarItemClassifier.stableID(
+            bundleIdentifier: "com.tencent.xinWeChat",
+            axIdentifier: nil,
+            plistKey: "status:com.tencent.xinWeChat::Item-0",
+            itemIndex: 0
+        )
+        expect(wechatWithoutPlist == wechatWithPlist && wechatWithPlist == "app:com.tencent.xinWeChat", "同一第三方应用无论有无 plistKey 都应生成相同稳定 ID")
+        expect(MenuBarItemClassifier.looksTransientIdentifier("_NS:135"), "_NS: 内部 nib 标识符应被识别为瞬态标识")
     }
 
     static func runProfileStoreTests() {
