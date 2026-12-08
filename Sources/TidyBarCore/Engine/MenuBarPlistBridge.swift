@@ -9,11 +9,11 @@ public struct ParsedMenuBarPlistKey: Equatable, Sendable {
     public let isSystemModule: Bool
 }
 
-/// 安全读写用户显式授权的 `com.apple.MenuBar.plist`（`TrailingItemPreferredPositions`）。
-/// 首次写入前强制保存原始整份 plist 备份，若备份失败则中止写入；支持完整恢复原始文件并刷新 stale 书签。
+/// 安全读写用户显式授权的菜单栏配置 `.plist`（`TrailingItemPreferredPositions`）。
+/// 支持单文件或父目录安全书签；首次写入前强制保存原始整份 plist 备份，若备份失败则中止写入。
 @MainActor
 public final class MenuBarPlistBridge {
-    public static let positionsKey = "TrailingItemPreferredPositions"
+    public nonisolated static let positionsKey = "TrailingItemPreferredPositions"
 
     private let permissionManager: PermissionManager
     private let backupURL: URL
@@ -66,13 +66,15 @@ public final class MenuBarPlistBridge {
 
     /// 读取当前的 `TrailingItemPreferredPositions` 字典（仅当存在有效安全书签时读取）。
     public func readPositions(bookmarkData: Data?) -> [String: Double] {
-        guard let url = resolveAuthorizedURL(bookmarkData: bookmarkData) else {
+        guard let scopeURL = resolveAuthorizedScopeURL(bookmarkData: bookmarkData) else {
             return [:]
         }
-        let started = url.startAccessingSecurityScopedResource()
-        defer { if started { url.stopAccessingSecurityScopedResource() } }
+        let started = scopeURL.startAccessingSecurityScopedResource()
+        defer { if started { scopeURL.stopAccessingSecurityScopedResource() } }
 
-        guard let data = try? Data(contentsOf: url),
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        guard let plistURL = PermissionManager.locatePlistFile(within: scopeURL, homeDirectory: home),
+              let data = try? Data(contentsOf: plistURL),
               let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
               let rawPositions = plist[Self.positionsKey] as? [String: Any]
         else {
@@ -91,13 +93,15 @@ public final class MenuBarPlistBridge {
     /// 安全更新指定键的期望位置：首次写入前强制保存原始整份 plist 备份，若备份失败则拒绝写盘。
     @discardableResult
     public func updatePositions(_ updates: [String: Double], bookmarkData: Data?) -> Bool {
-        guard !updates.isEmpty, let url = resolveAuthorizedURL(bookmarkData: bookmarkData) else {
+        guard !updates.isEmpty, let scopeURL = resolveAuthorizedScopeURL(bookmarkData: bookmarkData) else {
             return false
         }
-        let started = url.startAccessingSecurityScopedResource()
-        defer { if started { url.stopAccessingSecurityScopedResource() } }
+        let started = scopeURL.startAccessingSecurityScopedResource()
+        defer { if started { scopeURL.stopAccessingSecurityScopedResource() } }
 
-        guard let originalData = try? Data(contentsOf: url),
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        guard let plistURL = PermissionManager.locatePlistFile(within: scopeURL, homeDirectory: home),
+              let originalData = try? Data(contentsOf: plistURL),
               var plist = try? PropertyListSerialization.propertyList(
                   from: originalData,
                   options: .mutableContainersAndLeaves,
@@ -107,7 +111,6 @@ public final class MenuBarPlistBridge {
             return false
         }
 
-        // 若目标值与当前值完全一致，跳过无意义写盘
         var currentPositions = (plist[Self.positionsKey] as? [String: Any]) ?? [:]
         var hasDiff = false
         for (key, value) in updates {
@@ -119,7 +122,6 @@ public final class MenuBarPlistBridge {
         }
         guard hasDiff else { return true }
 
-        // 严格遵守“先备份再写入”：首次备份失败时立即中止
         do {
             try saveOriginalPlistBackupIfNeeded(originalData)
         } catch {
@@ -130,28 +132,32 @@ public final class MenuBarPlistBridge {
 
         do {
             let encoded = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
-            // 单文件安全书签仅授权目标文件本身，直接原地写入避免同目录建临时文件触发容器权限拒绝或破坏书签 inode
-            try encoded.write(to: url, options: [])
+            try encoded.write(to: plistURL, options: [])
             return true
         } catch {
             return false
         }
     }
 
-    /// 完整恢复首次写入前备份的整份原始 `com.apple.MenuBar.plist`（彻底清除后续新增键）。
+    /// 完整恢复首次写入前备份的整份原始 plist。
     @discardableResult
     public func restoreInitialBackup(bookmarkData: Data?) -> Bool {
-        guard let url = resolveAuthorizedURL(bookmarkData: bookmarkData),
+        guard let scopeURL = resolveAuthorizedScopeURL(bookmarkData: bookmarkData),
               let backupData = try? Data(contentsOf: backupURL),
               (try? PropertyListSerialization.propertyList(from: backupData, options: [], format: nil)) != nil
         else {
             return false
         }
-        let started = url.startAccessingSecurityScopedResource()
-        defer { if started { url.stopAccessingSecurityScopedResource() } }
+        let started = scopeURL.startAccessingSecurityScopedResource()
+        defer { if started { scopeURL.stopAccessingSecurityScopedResource() } }
+
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        guard let plistURL = PermissionManager.locatePlistFile(within: scopeURL, homeDirectory: home) else {
+            return false
+        }
 
         do {
-            try backupData.write(to: url, options: [])
+            try backupData.write(to: plistURL, options: [])
             return true
         } catch {
             return false
@@ -171,12 +177,12 @@ public final class MenuBarPlistBridge {
         try rawPlistData.write(to: backupURL, options: [.atomic])
     }
 
-    private func resolveAuthorizedURL(bookmarkData: Data?) -> URL? {
+    private func resolveAuthorizedScopeURL(bookmarkData: Data?) -> URL? {
         guard let bookmarkData, let resolved = permissionManager.resolveBookmark(bookmarkData) else {
             return nil
         }
         let home = FileManager.default.homeDirectoryForCurrentUser
-        guard PermissionManager.isExpectedMenuBarPlistURL(resolved.url, homeDirectory: home) else {
+        guard PermissionManager.isExpectedMenuBarAuthorizationURL(resolved.url, homeDirectory: home) else {
             return nil
         }
         if let refreshed = resolved.refreshedBookmarkData {

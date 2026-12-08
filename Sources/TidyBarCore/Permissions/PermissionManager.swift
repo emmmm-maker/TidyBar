@@ -20,7 +20,7 @@ public struct PermissionStatus: Equatable, Sendable {
     }
 }
 
-/// 菜单栏 plist 文件授权结果。
+/// 菜单栏配置文件/目录授权结果。
 public enum MenuBarPlistAuthorizationResult: Sendable {
     case authorized(Data)
     case cancelled
@@ -33,11 +33,18 @@ public struct ResolvedBookmark: Sendable {
     public let refreshedBookmarkData: Data?
 }
 
-/// 管理辅助功能、屏幕录制与用户手动授权的菜单栏偏好文件访问。
-/// 严格只使用系统公开授权流程，不绕过任何 TCC 检查，不静默回退探测受保护目录。
+/// 管理辅助功能、屏幕录制与用户手动授权的菜单栏偏好访问。
+/// 严格只使用系统公开授权流程，不绕过任何 TCC 检查；
+/// 支持直接选中 `com.apple.MenuBar` 容器目录、`Library`、`Preferences` 目录或其中的 `.plist` 文件，
+/// 避免访达分栏视图下需要反复向右滚动才能点亮“授予访问权限”按钮。
 @MainActor
 public final class PermissionManager {
-    public nonisolated static let menuBarPlistFileName = "com.apple.MenuBar.plist"
+    public nonisolated static let menuBarContainerRelativePath = "Library/Group Containers/com.apple.MenuBar"
+    public nonisolated static let menuBarPreferencesRelativePath = "Library/Group Containers/com.apple.MenuBar/Library/Preferences"
+    public nonisolated static let candidatePlistFileNames: [String] = [
+        "com.apple.MenuBar.plist",
+        "com.apple.MenuBarAgent.plist"
+    ]
     public nonisolated static let menuBarPlistRelativePath = "Library/Group Containers/com.apple.MenuBar/Library/Preferences/com.apple.MenuBar.plist"
 
     public init() {}
@@ -78,28 +85,35 @@ public final class PermissionManager {
         }
     }
 
-    /// 通过标准 NSOpenPanel 让用户显式授权访问 `com.apple.MenuBar.plist`，并严格校验所选路径，防止误改其他 plist。
+    /// 通过标准 NSOpenPanel 让用户显式授权访问 `com.apple.MenuBar` 配置目录或其 `.plist` 文件。
     public func requestMenuBarPlistAccess() -> MenuBarPlistAuthorizationResult {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let expectedURL = home.appendingPathComponent(Self.menuBarPlistRelativePath).standardizedFileURL
-        let defaultDir = expectedURL.deletingLastPathComponent()
+        let containerDir = home.appendingPathComponent(Self.menuBarContainerRelativePath).standardizedFileURL
+        let prefsDir = home.appendingPathComponent(Self.menuBarPreferencesRelativePath).standardizedFileURL
 
         let panel = NSOpenPanel()
-        panel.title = "授权菜单栏配置文件访问"
-        panel.message = "请选择 ~/Library/Group Containers/com.apple.MenuBar/Library/Preferences/com.apple.MenuBar.plist。TidyBar 不会访问其他文件。"
+        panel.title = "授权菜单栏配置访问"
+        panel.message = "直接点击右下角「授予访问权限」即可（支持授权 Preferences / com.apple.MenuBar 文件夹或其中的 .plist 文件）。TidyBar 不会访问其他文件。"
         panel.prompt = "授予访问权限"
         panel.canChooseFiles = true
-        panel.canChooseDirectories = false
+        panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.showsHiddenFiles = true
-        panel.directoryURL = FileManager.default.fileExists(atPath: defaultDir.path) ? defaultDir : home
+
+        if FileManager.default.fileExists(atPath: prefsDir.path) {
+            panel.directoryURL = prefsDir
+        } else if FileManager.default.fileExists(atPath: containerDir.path) {
+            panel.directoryURL = containerDir
+        } else {
+            panel.directoryURL = home
+        }
 
         guard panel.runModal() == .OK, let selectedURL = panel.url?.standardizedFileURL else {
             return .cancelled
         }
 
-        guard Self.isExpectedMenuBarPlistURL(selectedURL, homeDirectory: home) else {
-            return .invalidSelection("所选文件不是 com.apple.MenuBar.plist，已取消授权以保护其他系统文件")
+        guard Self.isExpectedMenuBarAuthorizationURL(selectedURL, homeDirectory: home) else {
+            return .invalidSelection("请选择 com.apple.MenuBar 目录或其 Preferences 中的菜单栏 .plist 文件")
         }
 
         guard let bookmark = try? selectedURL.bookmarkData(
@@ -107,29 +121,30 @@ public final class PermissionManager {
             includingResourceValuesForKeys: nil,
             relativeTo: nil
         ) else {
-            return .invalidSelection("无法为该文件创建持久化安全书签，请重试")
+            return .invalidSelection("无法为该路径创建持久化安全书签，请重试")
         }
 
         return .authorized(bookmark)
     }
 
-    /// 严格仅校验已保存的安全书签是否有效且指向真实可读的 `com.apple.MenuBar.plist`。
     public func canAccessMenuBarPlist(bookmarkData: Data?) -> Bool {
         guard let bookmarkData, let resolved = resolveBookmark(bookmarkData) else {
             return false
         }
         let home = FileManager.default.homeDirectoryForCurrentUser
-        guard Self.isExpectedMenuBarPlistURL(resolved.url.standardizedFileURL, homeDirectory: home) else {
+        guard Self.isExpectedMenuBarAuthorizationURL(resolved.url, homeDirectory: home) else {
             return false
         }
         let started = resolved.url.startAccessingSecurityScopedResource()
         defer { if started { resolved.url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: resolved.url),
-              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
+
+        guard let plistURL = Self.locatePlistFile(within: resolved.url, homeDirectory: home),
+              let data = try? Data(contentsOf: plistURL),
+              (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]) != nil
         else {
             return false
         }
-        return !plist.isEmpty || data.count > 0
+        return true
     }
 
     public func resolveBookmark(_ data: Data) -> ResolvedBookmark? {
@@ -156,8 +171,67 @@ public final class PermissionManager {
         return ResolvedBookmark(url: url, refreshedBookmarkData: refreshed)
     }
 
+    /// 严格白名单校验：仅允许 `com.apple.MenuBar` 容器、`Library`、`Preferences` 目录，或 `Preferences` 下的候选菜单栏 `.plist` 文件。
+    public nonisolated static func isExpectedMenuBarAuthorizationURL(_ url: URL, homeDirectory: URL) -> Bool {
+        let targetPath = url.standardizedFileURL.path
+        let containerPath = homeDirectory.appendingPathComponent(menuBarContainerRelativePath).standardizedFileURL.path
+        let libraryPath = homeDirectory.appendingPathComponent("\(menuBarContainerRelativePath)/Library").standardizedFileURL.path
+        let prefsPath = homeDirectory.appendingPathComponent(menuBarPreferencesRelativePath).standardizedFileURL.path
+
+        if targetPath == containerPath || targetPath == libraryPath || targetPath == prefsPath {
+            return true
+        }
+        for name in candidatePlistFileNames {
+            let filePath = homeDirectory.appendingPathComponent("\(menuBarPreferencesRelativePath)/\(name)").standardizedFileURL.path
+            if targetPath == filePath {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// 保留原有便捷方法名供测试与调用方兼容。
     public nonisolated static func isExpectedMenuBarPlistURL(_ url: URL, homeDirectory: URL) -> Bool {
-        let expected = homeDirectory.appendingPathComponent(menuBarPlistRelativePath).standardizedFileURL
-        return url.standardizedFileURL.path == expected.path
+        isExpectedMenuBarAuthorizationURL(url, homeDirectory: homeDirectory)
+    }
+
+    /// 在已授权的目录或文件 URL 下定位实际菜单栏 `.plist` 文件（仅限安全白名单目录内）。
+    public nonisolated static func locatePlistFile(within authorizedURL: URL, homeDirectory: URL) -> URL? {
+        let std = authorizedURL.standardizedFileURL
+        guard isExpectedMenuBarAuthorizationURL(std, homeDirectory: homeDirectory) else {
+            return nil
+        }
+
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: std.path, isDirectory: &isDir) else {
+            return nil
+        }
+        if !isDir.boolValue {
+            return std
+        }
+
+        let prefsDir = homeDirectory.appendingPathComponent(menuBarPreferencesRelativePath).standardizedFileURL
+        for name in candidatePlistFileNames {
+            let candidate = prefsDir.appendingPathComponent(name)
+            if FileManager.default.isReadableFile(atPath: candidate.path) {
+                return candidate
+            }
+        }
+
+        // 若文件名在特定 macOS 27 小版本有差异，仅在白名单 Preferences 目录内查找包含 TrailingItemPreferredPositions 的 plist
+        if let contents = try? FileManager.default.contentsOfDirectory(
+            at: prefsDir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) {
+            for file in contents where file.pathExtension == "plist" {
+                if let data = try? Data(contentsOf: file),
+                   let dict = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+                   dict[MenuBarPlistBridge.positionsKey] != nil {
+                    return file
+                }
+            }
+        }
+        return nil
     }
 }

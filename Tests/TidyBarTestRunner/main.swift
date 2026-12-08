@@ -146,8 +146,12 @@ struct TidyBarTestRunner {
 
         let home = URL(fileURLWithPath: "/Users/tester")
         let validPlist = URL(fileURLWithPath: "/Users/tester/Library/Group Containers/com.apple.MenuBar/Library/Preferences/com.apple.MenuBar.plist")
+        let validPrefsDir = URL(fileURLWithPath: "/Users/tester/Library/Group Containers/com.apple.MenuBar/Library/Preferences")
+        let validContainerDir = URL(fileURLWithPath: "/Users/tester/Library/Group Containers/com.apple.MenuBar")
         let wrongPlist = URL(fileURLWithPath: "/Users/tester/Library/Preferences/com.apple.finder.plist")
         expect(PermissionManager.isExpectedMenuBarPlistURL(validPlist, homeDirectory: home), "合法 com.apple.MenuBar.plist 路径应通过校验")
+        expect(PermissionManager.isExpectedMenuBarAuthorizationURL(validPrefsDir, homeDirectory: home), "合法 Preferences 目录应通过校验")
+        expect(PermissionManager.isExpectedMenuBarAuthorizationURL(validContainerDir, homeDirectory: home), "合法 com.apple.MenuBar 容器目录应通过校验")
         expect(!PermissionManager.isExpectedMenuBarPlistURL(wrongPlist, homeDirectory: home), "其他系统 plist 路径必须被拒绝授权")
 
         let overflow = AXCandidateDescriptor(
