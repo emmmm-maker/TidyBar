@@ -89,19 +89,54 @@ public struct LayoutProfile: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-/// 悬浮栏外观设置。
+/// 悬浮栏外观设置（支持向下兼容旧版 workspace.json 解码）。
 public struct AppearanceSettings: Codable, Equatable, Sendable {
     public var floatingBarEnabled: Bool = true
     public var anchor: FloatingBarAnchor = .belowStatusItem
+    public var materialStyle: FloatingBarMaterialStyle = .systemLiquidGlass
+    public var themeMode: AppearanceThemeMode = .system
+    /// 开启后悬浮栏自动采用 macOS 26/27 原生胶囊圆角（高度的一半）；关闭时使用下方自定义圆角。
+    public var useCapsuleShape: Bool = true
     public var iconDisplayStyle: IconDisplayStyle = .automatic
     public var controlIconStyle: ControlIconStyle = .ellipsis
     public var iconSize: Double = 22
     public var itemSpacing: Double = 8
-    public var cornerRadius: Double = 14
+    public var cornerRadius: Double = 16
     public var showItemLabels: Bool = false
     public var showShadow: Bool = true
 
     public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case floatingBarEnabled
+        case anchor
+        case materialStyle
+        case themeMode
+        case useCapsuleShape
+        case iconDisplayStyle
+        case controlIconStyle
+        case iconSize
+        case itemSpacing
+        case cornerRadius
+        case showItemLabels
+        case showShadow
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        floatingBarEnabled = try c.decodeIfPresent(Bool.self, forKey: .floatingBarEnabled) ?? true
+        anchor = try c.decodeIfPresent(FloatingBarAnchor.self, forKey: .anchor) ?? .belowStatusItem
+        materialStyle = try c.decodeIfPresent(FloatingBarMaterialStyle.self, forKey: .materialStyle) ?? .systemLiquidGlass
+        themeMode = try c.decodeIfPresent(AppearanceThemeMode.self, forKey: .themeMode) ?? .system
+        useCapsuleShape = try c.decodeIfPresent(Bool.self, forKey: .useCapsuleShape) ?? true
+        iconDisplayStyle = try c.decodeIfPresent(IconDisplayStyle.self, forKey: .iconDisplayStyle) ?? .automatic
+        controlIconStyle = try c.decodeIfPresent(ControlIconStyle.self, forKey: .controlIconStyle) ?? .ellipsis
+        iconSize = try c.decodeIfPresent(Double.self, forKey: .iconSize) ?? 22
+        itemSpacing = try c.decodeIfPresent(Double.self, forKey: .itemSpacing) ?? 8
+        cornerRadius = try c.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? 16
+        showItemLabels = try c.decodeIfPresent(Bool.self, forKey: .showItemLabels) ?? false
+        showShadow = try c.decodeIfPresent(Bool.self, forKey: .showShadow) ?? true
+    }
 }
 
 /// 快捷键绑定（Carbon virtual keyCode + Carbon modifier flags，如 `cmdKey | optionKey | controlKey`）。

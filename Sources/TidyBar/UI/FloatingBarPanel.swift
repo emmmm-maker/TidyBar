@@ -2,13 +2,15 @@ import AppKit
 import SwiftUI
 import TidyBarCore
 
-/// 悬浮栏毛玻璃面板控制器（Bartender Bar 体验）：防动画竞态、多屏定位、超宽横向滚动、点击内外均可靠收起。
+/// 悬浮栏原生面板控制器：在 macOS 26/27 上以 `NSGlassEffectView` 原生液态玻璃承载内容，
+/// 显式控制 `NSHostingView.sizingOptions` 防止覆写面板尺寸，支持原地刷新材质与系统外观响应。
 @MainActor
 final class FloatingBarPanelController {
     private let appState: AppState
     private let statusBarFrameProvider: () -> CGRect?
     private let statusBarWindowProvider: () -> NSWindow?
     private var panel: NSPanel?
+    private var hostingView: NSHostingView<FloatingBarContentView>?
     private var globalClickMonitor: Any?
     private var localClickMonitor: Any?
     private var visibilityToken: Int = 0
@@ -23,25 +25,34 @@ final class FloatingBarPanelController {
         self.statusBarWindowProvider = statusBarWindowProvider
     }
 
-    func show() {
-        visibilityToken &+= 1
-        let hostingView = NSHostingView(
-            rootView: FloatingBarContentView(appState: appState) { [weak self] in
-                self?.relayoutPanelIfVisible()
-            }
-        )
+    func teardown() {
+        removeDismissMonitors()
+        panel?.orderOut(nil)
+    }
 
-        let screen = targetScreen()
-        let maxPanelWidth = max(260, screen.visibleFrame.width - 32)
-        let fittingSize = hostingView.fittingSize
-        let width = max(220, min(fittingSize.width, maxPanelWidth))
-        let height = max(48, fittingSize.height)
-        let targetFrame = computeFrame(size: CGSize(width: width, height: height), on: screen)
+    func show() {
+        guard let screen = targetScreen(preserveCurrentPosition: false) else { return }
+        visibilityToken &+= 1
+        let appearance = appState.settings.appearance
+
+        let hosting = makeHostingView()
+        self.hostingView = hosting
+
+        let size = computePanelSize(for: hosting, on: screen)
+        let targetFrame = computeFrame(size: size, on: screen, preservedMidX: nil)
+        let effectiveRadius = effectiveCornerRadius(forHeight: size.height, appearance: appearance)
 
         let panel = ensurePanel()
-        panel.contentView = hostingView
-        panel.hasShadow = appState.settings.appearance.showShadow
+        // 先设置 panel.appearance，再挂载容器，确保首次绘制即按正确明暗外观解析语义色
+        panel.appearance = appearance.themeMode.nsAppearance
+        panel.hasShadow = appearance.showShadow
+        panel.contentView = NativeSurfaceBuilder.makeContainerView(
+            wrapping: hosting,
+            style: appearance.materialStyle,
+            cornerRadius: effectiveRadius
+        )
         panel.setFrame(targetFrame, display: true)
+        panel.invalidateShadow()
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if reduceMotion {
@@ -64,6 +75,41 @@ final class FloatingBarPanelController {
         installDismissMonitors()
     }
 
+    func refreshAppearanceIfVisible() {
+        guard let panel, panel.isVisible, appState.isFloatingBarVisible,
+              let screen = targetScreen(preserveCurrentPosition: true)
+        else {
+            return
+        }
+
+        let appearance = appState.settings.appearance
+        let hosting = hostingView ?? makeHostingView()
+        self.hostingView = hosting
+
+        let preservedMidX = (appearance.anchor == .atMouseLocation) ? panel.frame.midX : nil
+        let size = computePanelSize(for: hosting, on: screen)
+        let frame = computeFrame(size: size, on: screen, preservedMidX: preservedMidX)
+        let radius = effectiveCornerRadius(forHeight: size.height, appearance: appearance)
+
+        panel.appearance = appearance.themeMode.nsAppearance
+        panel.hasShadow = appearance.showShadow
+
+        if !NativeSurfaceBuilder.updateInPlace(
+            containerView: panel.contentView,
+            style: appearance.materialStyle,
+            cornerRadius: radius
+        ) {
+            panel.contentView = NativeSurfaceBuilder.makeContainerView(
+                wrapping: hosting,
+                style: appearance.materialStyle,
+                cornerRadius: radius
+            )
+        }
+
+        panel.setFrame(frame, display: true)
+        panel.invalidateShadow()
+    }
+
     func hide() {
         visibilityToken &+= 1
         let expectedToken = visibilityToken
@@ -81,7 +127,6 @@ final class FloatingBarPanelController {
             panel.animator().alphaValue = 0
         } completionHandler: { [weak self, weak panel] in
             Task { @MainActor in
-                // 仅当隐藏期间没有被再次 show() 覆盖时才执行 orderOut，避免快速开关动画竞态
                 guard let self, self.visibilityToken == expectedToken, !self.appState.isFloatingBarVisible else {
                     return
                 }
@@ -90,21 +135,55 @@ final class FloatingBarPanelController {
         }
     }
 
+    private func makeHostingView() -> NSHostingView<FloatingBarContentView> {
+        let hosting = NSHostingView(
+            rootView: FloatingBarContentView(appState: appState) { [weak self] in
+                self?.relayoutPanelIfVisible()
+            }
+        )
+        // 仅用 intrinsicContentSize 计算 fittingSize，避免 Auto Layout 反向覆写 panel.setFrame 导致居中偏移或超宽溢出
+        hosting.sizingOptions = .intrinsicContentSize
+        return hosting
+    }
+
     private func relayoutPanelIfVisible() {
-        guard let panel, panel.isVisible, let contentView = panel.contentView else { return }
-        let screen = targetScreen()
-        let maxPanelWidth = max(260, screen.visibleFrame.width - 32)
-        let fittingSize = contentView.fittingSize
-        let width = max(220, min(fittingSize.width, maxPanelWidth))
-        let height = max(48, fittingSize.height)
-        let newFrame = computeFrame(size: CGSize(width: width, height: height), on: screen)
+        guard let panel, panel.isVisible, appState.isFloatingBarVisible,
+              let hostingView, let container = panel.contentView,
+              let screen = targetScreen(preserveCurrentPosition: true)
+        else {
+            return
+        }
+        let appearance = appState.settings.appearance
+        let preservedMidX = (appearance.anchor == .atMouseLocation) ? panel.frame.midX : nil
+        let size = computePanelSize(for: hostingView, on: screen)
+        let newFrame = computeFrame(size: size, on: screen, preservedMidX: preservedMidX)
+        let radius = effectiveCornerRadius(forHeight: size.height, appearance: appearance)
+
+        NativeSurfaceBuilder.updateCornerRadius(radius, on: container)
         panel.setFrame(newFrame, display: true)
+        panel.invalidateShadow()
+    }
+
+    private func effectiveCornerRadius(forHeight height: CGFloat, appearance: AppearanceSettings) -> CGFloat {
+        let halfHeight = max(1, height / 2.0)
+        if appearance.useCapsuleShape {
+            return halfHeight
+        }
+        return min(max(0, CGFloat(appearance.cornerRadius)), halfHeight)
+    }
+
+    private func computePanelSize(for hosting: NSView, on screen: NSScreen) -> CGSize {
+        let maxPanelWidth = max(260, screen.visibleFrame.width - 32)
+        let fittingSize = hosting.fittingSize
+        let width = max(220, min(fittingSize.width, maxPanelWidth))
+        let height = max(46, fittingSize.height)
+        return CGSize(width: width, height: height)
     }
 
     private func ensurePanel() -> NSPanel {
         if let panel { return panel }
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 320, height: 52),
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 50),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -119,7 +198,12 @@ final class FloatingBarPanelController {
         return panel
     }
 
-    private func targetScreen() -> NSScreen {
+    private func targetScreen(preserveCurrentPosition: Bool) -> NSScreen? {
+        if preserveCurrentPosition,
+           appState.settings.appearance.anchor == .atMouseLocation,
+           let currentScreen = panel?.screen {
+            return currentScreen
+        }
         switch appState.settings.appearance.anchor {
         case .belowStatusItem:
             if let buttonFrame = statusBarFrameProvider(),
@@ -132,21 +216,25 @@ final class FloatingBarPanelController {
                 return matched
             }
         }
-        return NSScreen.main ?? NSScreen.screens.first!
+        return NSScreen.main ?? NSScreen.screens.first
     }
 
-    private func computeFrame(size: CGSize, on screen: NSScreen) -> CGRect {
+    private func computeFrame(size: CGSize, on screen: NSScreen, preservedMidX: CGFloat?) -> CGRect {
         let visibleFrame = screen.visibleFrame
         let originY = visibleFrame.maxY - size.height - 6
 
         let desiredMidX: CGFloat
-        switch appState.settings.appearance.anchor {
-        case .belowStatusItem:
-            desiredMidX = statusBarFrameProvider()?.midX ?? visibleFrame.midX
-        case .atMouseLocation:
-            desiredMidX = NSEvent.mouseLocation.x
-        case .centeredUnderMenuBar:
-            desiredMidX = visibleFrame.midX
+        if let preservedMidX {
+            desiredMidX = preservedMidX
+        } else {
+            switch appState.settings.appearance.anchor {
+            case .belowStatusItem:
+                desiredMidX = statusBarFrameProvider()?.midX ?? visibleFrame.midX
+            case .atMouseLocation:
+                desiredMidX = NSEvent.mouseLocation.x
+            case .centeredUnderMenuBar:
+                desiredMidX = visibleFrame.midX
+            }
         }
 
         let minX = visibleFrame.minX + 12
@@ -168,13 +256,11 @@ final class FloatingBarPanelController {
             }
         }
 
-        // 同时监听点击本应用内其他窗口（例如设置窗口），但放行悬浮栏自身与主状态图标
         localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             guard let self, let panel = self.panel, panel.isVisible else { return event }
             if event.window === panel || event.window === self.statusBarWindowProvider() {
                 return event
             }
-            // 右键上下文菜单窗口级别较高，避免点击菜单项前误关闭悬浮栏
             if let win = event.window, win.level.rawValue >= NSWindow.Level.popUpMenu.rawValue {
                 return event
             }
@@ -252,7 +338,7 @@ private struct FloatingBarContentView: View {
                 .fixedSize(horizontal: items.count <= 14, vertical: true)
 
                 Divider()
-                    .frame(height: 20)
+                    .frame(height: 18)
                     .padding(.horizontal, 2)
 
                 Button {
@@ -280,17 +366,19 @@ private struct FloatingBarContentView: View {
                 .accessibilityLabel("打开 TidyBar 设置")
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(
-            VisualEffectBackground(material: .hudWindow, blendingMode: .behindWindow)
-                .clipShape(RoundedRectangle(cornerRadius: appearance.cornerRadius, style: .continuous))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: appearance.cornerRadius, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
-        )
         .onChange(of: items.map(\.id)) { _, _ in
+            DispatchQueue.main.async {
+                onContentSizeChanged()
+            }
+        }
+        .onChange(of: appState.permissions.accessibilityGranted) { _, _ in
+            DispatchQueue.main.async {
+                onContentSizeChanged()
+            }
+        }
+        .onChange(of: appState.isShowingAll) { _, _ in
             DispatchQueue.main.async {
                 onContentSizeChanged()
             }
@@ -349,12 +437,13 @@ private struct FloatingBarItemButton: View {
                         .lineLimit(1)
                 }
             }
-            .padding(.horizontal, showLabel ? 8 : 6)
+            .padding(.horizontal, showLabel ? 9 : 6)
             .padding(.vertical, 5)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                Capsule()
                     .fill(isHovered ? Color.primary.opacity(0.12) : Color.clear)
             )
+            .animation(.easeOut(duration: 0.12), value: isHovered)
         }
         .buttonStyle(.plain)
         .onHover(perform: onHoverChange)
@@ -364,23 +453,5 @@ private struct FloatingBarItemButton: View {
             Button("移回「显示」分区", action: onMoveToShown)
             Button("移至「始终隐藏」", action: onMoveToAlwaysHidden)
         }
-    }
-}
-
-struct VisualEffectBackground: NSViewRepresentable {
-    let material: NSVisualEffectView.Material
-    let blendingMode: NSVisualEffectView.BlendingMode
-
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = material
-        view.blendingMode = blendingMode
-        view.state = .active
-        return view
-    }
-
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
-        nsView.material = material
-        nsView.blendingMode = blendingMode
     }
 }

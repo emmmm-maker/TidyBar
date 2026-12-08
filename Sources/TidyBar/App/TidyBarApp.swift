@@ -41,6 +41,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var quickSearchController: QuickSearchPanelController?
     private var settingsWindowController: SettingsWindowController?
     private var reopenObserver: NSObjectProtocol?
+    private var displayOptionsObserver: NSObjectProtocol?
+    private var systemColorsObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let statusController = StatusBarController(appState: appState)
@@ -91,8 +93,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             statusController?.updateIcon()
         }
 
+        appState.onFloatingBarAppearanceChanged = { [weak floatingController] in
+            floatingController?.refreshAppearanceIfVisible()
+        }
+
+        appState.onQuickSearchAppearanceChanged = { [weak searchController] in
+            searchController?.refreshAppearanceIfVisible()
+        }
+
         appState.onEmptyBarClickSettingChanged = { [weak statusController] in
             statusController?.updateEmptyBarClickMonitor()
+        }
+
+        // 统一监听系统辅助显示（降低透明度）与系统强调色变化，实时同步悬浮栏与快速搜索面板
+        displayOptionsObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak floatingController, weak searchController] _ in
+            Task { @MainActor in
+                floatingController?.refreshAppearanceIfVisible()
+                searchController?.refreshAppearanceIfVisible()
+            }
+        }
+
+        systemColorsObserver = NotificationCenter.default.addObserver(
+            forName: NSColor.systemColorsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak floatingController, weak searchController] _ in
+            Task { @MainActor in
+                floatingController?.refreshAppearanceIfVisible()
+                searchController?.refreshAppearanceIfVisible()
+            }
         }
 
         reopenObserver = DistributedNotificationCenter.default().addObserver(
@@ -118,7 +151,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DistributedNotificationCenter.default().removeObserver(reopenObserver)
             self.reopenObserver = nil
         }
+        if let displayOptionsObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(displayOptionsObserver)
+            self.displayOptionsObserver = nil
+        }
+        if let systemColorsObserver {
+            NotificationCenter.default.removeObserver(systemColorsObserver)
+            self.systemColorsObserver = nil
+        }
         appState.stop()
+        floatingBarController?.teardown()
+        quickSearchController?.teardown()
         statusBarController?.teardown()
     }
 }

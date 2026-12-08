@@ -53,6 +53,8 @@ final class AppState {
     @ObservationIgnored var onOpenOnboarding: (() -> Void)?
     @ObservationIgnored var onControlIconStyleChanged: (() -> Void)?
     @ObservationIgnored var onEmptyBarClickSettingChanged: (() -> Void)?
+    @ObservationIgnored var onFloatingBarAppearanceChanged: (() -> Void)?
+    @ObservationIgnored var onQuickSearchAppearanceChanged: (() -> Void)?
     @ObservationIgnored var onCancelActiveHotkeyRecording: (() -> Void)?
 
     init() {
@@ -109,6 +111,10 @@ final class AppState {
                 onControlIconStyleChanged?()
             }
 
+            if previous.appearance.themeMode != newValue.appearance.themeMode {
+                NSApp.appearance = newValue.appearance.themeMode.nsAppearance
+            }
+
             if previous.clickEmptyMenuBarToToggle != newValue.clickEmptyMenuBarToToggle {
                 onEmptyBarClickSettingChanged?()
             }
@@ -124,11 +130,19 @@ final class AppState {
                 syncVisibility()
             }
 
+            // 先处理关闭悬浮栏，再按需刷新外观，避免正在收起的面板被无意义重建
             if previous.appearance.floatingBarEnabled != newValue.appearance.floatingBarEnabled
                 && !newValue.appearance.floatingBarEnabled
                 && isFloatingBarVisible {
                 isFloatingBarVisible = false
                 onFloatingBarVisibilityChanged?(false)
+            } else if previous.appearance != newValue.appearance {
+                onFloatingBarAppearanceChanged?()
+            }
+
+            if previous.appearance.themeMode != newValue.appearance.themeMode
+                || previous.appearance.materialStyle != newValue.appearance.materialStyle {
+                onQuickSearchAppearanceChanged?()
             }
         }
     }
@@ -181,6 +195,7 @@ final class AppState {
     }
 
     func start() {
+        NSApp.appearance = workspace.settings.appearance.themeMode.nsAppearance
         refreshPermissions()
 
         hotkeyManager.onAction = { [weak self] action in

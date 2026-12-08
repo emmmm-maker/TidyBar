@@ -273,6 +273,16 @@ struct TidyBarTestRunner {
             let loadRes = corruptStore.loadWithStatus()
             expect(loadRes.recoveredFromCorruption, "损坏文件应上报 recoveredFromCorruption")
             expect(loadRes.backupPath.map { FileManager.default.fileExists(atPath: $0) } == true, "损坏文件应被自动备份留存")
+
+            // 旧版 AppearanceSettings JSON（缺少 Liquid Glass 新字段）应向下兼容默认启用跟随系统液态玻璃
+            let legacyAppearanceJSON = """
+            {"floatingBarEnabled":true,"anchor":"belowStatusItem","iconDisplayStyle":"automatic","controlIconStyle":"ellipsis","iconSize":24,"itemSpacing":8,"cornerRadius":14,"showItemLabels":false,"showShadow":true}
+            """
+            let decodedAppearance = try JSONDecoder().decode(AppearanceSettings.self, from: Data(legacyAppearanceJSON.utf8))
+            expect(decodedAppearance.materialStyle == .systemLiquidGlass, "旧配置升级后应默认启用跟随系统液态玻璃")
+            expect(decodedAppearance.themeMode == .system, "旧配置升级后应默认跟随系统明暗主题")
+            expect(decodedAppearance.useCapsuleShape == true, "旧配置升级后应默认开启系统胶囊圆角")
+            expect(decodedAppearance.iconSize == 24, "旧配置已有字段应原样保留")
         } catch {
             expect(false, "持久化读写异常：\(error)")
         }

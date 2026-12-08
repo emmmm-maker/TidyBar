@@ -10,12 +10,14 @@ private final class QuickSearchModel {
     var selectedIndex: Int = 0
 }
 
-/// Spotlight 风格菜单栏快速搜索浮窗：多屏居中、失焦自动关闭、方向键/Esc 稳定接管。
+/// Spotlight 风格菜单栏快速搜索浮窗：自动跟随 macOS 26/27 原生 Liquid Glass 材质与系统明暗外观，
+/// 刷新外观时原地更新容器以保留输入法组字与焦点状态。
 @MainActor
 final class QuickSearchPanelController: NSObject, NSWindowDelegate {
     private let appState: AppState
     private let model = QuickSearchModel()
     private var panel: NSPanel?
+    private var hostingView: NSHostingView<QuickSearchContentView>?
     private var outsideClickMonitor: Any?
     private var keyMonitor: Any?
 
@@ -24,13 +26,28 @@ final class QuickSearchPanelController: NSObject, NSWindowDelegate {
         super.init()
     }
 
+    func teardown() {
+        removeMonitors()
+        panel?.orderOut(nil)
+    }
+
     func show() {
         model.query = ""
         model.selectedIndex = 0
 
-        let panel = ensurePanel()
-        panel.contentView = NSHostingView(
+        let appearance = appState.settings.appearance
+        let hosting = NSHostingView(
             rootView: QuickSearchContentView(appState: appState, model: model)
+        )
+        hosting.sizingOptions = .intrinsicContentSize
+        self.hostingView = hosting
+
+        let panel = ensurePanel()
+        panel.appearance = appearance.themeMode.nsAppearance
+        panel.contentView = NativeSurfaceBuilder.makeContainerView(
+            wrapping: hosting,
+            style: appearance.materialStyle,
+            cornerRadius: 18
         )
 
         let mouse = NSEvent.mouseLocation
@@ -45,9 +62,35 @@ final class QuickSearchPanelController: NSObject, NSWindowDelegate {
             panel.setFrame(CGRect(x: x, y: y, width: width, height: height), display: true)
         }
 
+        panel.invalidateShadow()
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         installMonitors()
+    }
+
+    func refreshAppearanceIfVisible() {
+        guard let panel, panel.isVisible, appState.isQuickSearchVisible else { return }
+        let appearance = appState.settings.appearance
+        panel.appearance = appearance.themeMode.nsAppearance
+
+        if !NativeSurfaceBuilder.updateInPlace(
+            containerView: panel.contentView,
+            style: appearance.materialStyle,
+            cornerRadius: 18
+        ) {
+            let hosting = hostingView ?? {
+                let created = NSHostingView(rootView: QuickSearchContentView(appState: appState, model: model))
+                created.sizingOptions = .intrinsicContentSize
+                return created
+            }()
+            self.hostingView = hosting
+            panel.contentView = NativeSurfaceBuilder.makeContainerView(
+                wrapping: hosting,
+                style: appearance.materialStyle,
+                cornerRadius: 18
+            )
+        }
+        panel.invalidateShadow()
     }
 
     func hide() {
@@ -94,7 +137,6 @@ final class QuickSearchPanelController: NSObject, NSWindowDelegate {
             }
         }
 
-        // 仅拦截属于搜索浮窗自身的按键事件，确保 TextField 获得焦点时上下箭头与 Esc 依然可靠生效
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, let panel = self.panel, panel.isVisible, event.window === panel else {
                 return event
@@ -233,8 +275,8 @@ private struct QuickSearchContentView: View {
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 8)
                                     .background(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(index == model.selectedIndex ? Color.accentColor.opacity(0.18) : Color.clear)
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(index == model.selectedIndex ? Color.accentColor.opacity(0.20) : Color.clear)
                                     )
                                 }
                                 .buttonStyle(.plain)
@@ -251,14 +293,6 @@ private struct QuickSearchContentView: View {
                 }
             }
         }
-        .background(
-            VisualEffectBackground(material: .popover, blendingMode: .behindWindow)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.75)
-        )
         .onAppear {
             searchFocused = true
         }

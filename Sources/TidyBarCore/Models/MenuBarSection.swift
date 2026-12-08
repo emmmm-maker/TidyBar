@@ -128,3 +128,51 @@ public enum ControlIconStyle: String, Codable, CaseIterable, Identifiable, Senda
         }
     }
 }
+
+/// 悬浮栏材质风格（macOS 26/27 原生 Liquid Glass 与经典毛玻璃兼容）。
+public enum FloatingBarMaterialStyle: String, Codable, CaseIterable, Identifiable, Sendable {
+    /// 跟随 macOS 26/27 原生标准液态玻璃（NSGlassEffectView.Style.regular）；旧系统自动降级为毛玻璃。
+    case systemLiquidGlass
+    /// macOS 26/27 原生通透液态玻璃（NSGlassEffectView.Style.clear）。
+    case clearLiquidGlass
+    /// 跟随系统强调色的液态玻璃（动态读取系统 Accent Color）。
+    case tintedLiquidGlass
+    /// 经典磨砂毛玻璃（NSVisualEffectView）。
+    case classicFrosted
+
+    public var id: String { rawValue }
+
+    public var displayTitle: String {
+        switch self {
+        case .systemLiquidGlass:
+            return "跟随系统（液态玻璃）"
+        case .clearLiquidGlass:
+            return "通透玻璃"
+        case .tintedLiquidGlass:
+            return "系统强调色玻璃"
+        case .classicFrosted:
+            return "经典磨砂"
+        }
+    }
+}
+
+/// 应用整体明暗外观模式。
+public enum AppearanceThemeMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case system
+    case light
+    case dark
+
+    public var id: String { rawValue }
+
+    public var displayTitle: String {
+        switch self {
+        case .system:
+            return "跟随系统"
+        case .light:
+            return "浅色"
+        case .dark:
+            return "深色"
+        }
+    }
+}
+

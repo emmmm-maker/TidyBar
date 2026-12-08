@@ -1,7 +1,7 @@
 import SwiftUI
 import TidyBarCore
 
-/// 悬浮栏外观与主图标自定义（带实时视觉预览）。
+/// 悬浮栏外观与主图标自定义：原生支持 macOS 26/27 Liquid Glass 跟随系统外观与胶囊圆角。
 struct FloatingBarSettingsView: View {
     let appState: AppState
 
@@ -23,7 +23,40 @@ struct FloatingBarSettingsView: View {
                     .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
             }
 
-            Section("悬浮栏行为与外观") {
+            Section("系统外观与材质") {
+                Picker("材质风格", selection: appearanceBinding.materialStyle) {
+                    ForEach(FloatingBarMaterialStyle.allCases) { style in
+                        Text(style.displayTitle).tag(style)
+                    }
+                }
+
+                Picker("明暗主题", selection: appearanceBinding.themeMode) {
+                    ForEach(AppearanceThemeMode.allCases) { theme in
+                        Text(theme.displayTitle).tag(theme)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Toggle("跟随系统胶囊圆角", isOn: appearanceBinding.useCapsuleShape)
+
+                if !appState.settings.appearance.useCapsuleShape {
+                    HStack {
+                        Text("自定义圆角")
+                        Slider(value: appearanceBinding.cornerRadius, in: 6...24, step: 1)
+                        Text("\(Int(appState.settings.appearance.cornerRadius)) pt")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 42, alignment: .trailing)
+                    }
+                }
+
+                LabeledContent("原生液态玻璃支持") {
+                    Text(NativeSurfaceBuilder.supportsLiquidGlass ? "已启用（macOS 26/27 Liquid Glass）" : "兼容磨砂模式（macOS 14–15）")
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Section("悬浮栏行为与图标") {
                 Toggle("启用悬浮栏展示隐藏项", isOn: appearanceBinding.floatingBarEnabled)
 
                 Picker("弹出位置", selection: appearanceBinding.anchor) {
@@ -62,15 +95,6 @@ struct FloatingBarSettingsView: View {
                         .frame(width: 42, alignment: .trailing)
                 }
 
-                HStack {
-                    Text("面板圆角")
-                    Slider(value: appearanceBinding.cornerRadius, in: 6...22, step: 1)
-                    Text("\(Int(appState.settings.appearance.cornerRadius)) pt")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .frame(width: 42, alignment: .trailing)
-                }
-
                 Toggle("同时显示应用名称", isOn: appearanceBinding.showItemLabels)
                 Toggle("显示面板阴影", isOn: appearanceBinding.showShadow)
             }
@@ -82,7 +106,7 @@ struct FloatingBarSettingsView: View {
         let appearance = appState.settings.appearance
         let sampleSymbols = ["wifi", "battery.100", "message.fill", "music.note", "paperplane.fill"]
 
-        return VStack(spacing: 10) {
+        return VStack(spacing: 12) {
             HStack(spacing: CGFloat(appearance.itemSpacing)) {
                 ForEach(Array(sampleSymbols.enumerated()), id: \.offset) { idx, symbol in
                     HStack(spacing: 5) {
@@ -94,22 +118,24 @@ struct FloatingBarSettingsView: View {
                                 .font(.system(size: 12))
                         }
                     }
-                    .padding(.horizontal, appearance.showItemLabels ? 8 : 6)
+                    .padding(.horizontal, appearance.showItemLabels ? 9 : 6)
                     .padding(.vertical, 5)
                     .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(idx == 2 ? Color.primary.opacity(0.10) : Color.clear)
+                        Capsule()
+                            .fill(idx == 2 ? Color.primary.opacity(0.12) : Color.clear)
                     )
                 }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: appearance.cornerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: appearance.cornerRadius, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+            .modifier(
+                LiquidGlassPreviewSurface(
+                    style: appearance.materialStyle,
+                    cornerRadius: CGFloat(appearance.cornerRadius),
+                    useCapsule: appearance.useCapsuleShape
+                )
             )
-            .shadow(color: .black.opacity(appearance.showShadow ? 0.22 : 0), radius: 10, y: 4)
+            .shadow(color: .black.opacity(appearance.showShadow ? 0.18 : 0), radius: 12, y: 5)
 
             Button("立即弹出真实悬浮栏测试") {
                 appState.showFloatingBar(includeAlwaysHidden: false)
@@ -117,16 +143,30 @@ struct FloatingBarSettingsView: View {
             .controlSize(.small)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 14)
+        .padding(.vertical, 18)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [Color.accentColor.opacity(0.18), Color.purple.opacity(0.12)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
+            ZStack {
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.18, green: 0.42, blue: 0.88).opacity(0.55),
+                        Color(red: 0.56, green: 0.30, blue: 0.82).opacity(0.45),
+                        Color(red: 0.12, green: 0.66, blue: 0.68).opacity(0.45)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
                 )
+                Circle()
+                    .fill(Color.white.opacity(0.28))
+                    .frame(width: 90, height: 90)
+                    .offset(x: -110, y: -12)
+                    .blur(radius: 16)
+                Circle()
+                    .fill(Color.cyan.opacity(0.32))
+                    .frame(width: 110, height: 110)
+                    .offset(x: 115, y: 14)
+                    .blur(radius: 18)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         )
     }
 }
